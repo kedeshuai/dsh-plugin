@@ -1,9 +1,8 @@
 // whitebox-testing — browser (client) half.
 // Lazy-CJS bundle protocol (window.__ModuleLoader__.load with a factory
 // returning cordis-plugin exports), same stance as @liustack/modlens: no
-// build step, no imports of dsh client packages. React and the DSH UI
-// primitives come from the factory's require; everything else is plain DOM
-// styled with DSH CSS variables.
+// build step, no imports of dsh client packages. React comes from the
+// factory's require; everything else is plain DOM styled with DSH CSS vars.
 window.__ModuleLoader__.load({
   id: 'dsh-plugin-whitebox-testing',
   factory: (require) => {
@@ -15,19 +14,40 @@ window.__ModuleLoader__.load({
     var useEffect = react.useEffect
 
     var ROUTE = '/whitebox/config'
+    var DETECT = '/whitebox/detect'
+    var PICK = '/whitebox/pick-dir'
 
     var TEXT = {
       title: '白盒测试配置',
       subtitle: 'White-box Testing Settings',
-      workspace: '工作区目录（存放 whitebox.config.json 的项目根）',
-      testRoot: '测试工程目录（默认 whitebox-test）',
-      sourceRoot: '被测源码根目录（必填，相对工作区或绝对路径）',
+      modeProject: '全项目测试',
+      modeProjectDesc: '对整个项目逐模块做白盒测试，输出完整证据链（结构分析 / 用例 / 覆盖率 / 报告）',
+      modeChange: '更改点测试',
+      modeChangeDesc: '只测更改单改动的地方：贴飞书链接或截图，生成定向用例和变更点报告',
+      rootRow: '项目总工程目录（一键识别源码 / 头文件 / 模块）',
+      pick: '选择目录',
+      detect: '自动识别',
+      detecting: '识别中…',
+      picking: '请在系统弹窗中选择目录…',
+      detected: '已识别',
+      sourceRoot: '被测源码根目录',
       includeDirs: '附加头文件目录（逗号分隔）',
-      sourceTag: '覆盖率源过滤标记（留空取源码根末段）',
+      sourceTag: '覆盖率源过滤标记',
+      modules: '测试模块（点击勾选要测的模块）',
+      modulesHint: '先点「自动识别」生成模块列表',
+      toolchain: '工具链',
       gcc: 'GCC 路径（留空自动探测）',
       gcov: 'GCOV 路径（留空自动探测）',
-      minLine: '行覆盖率门禁 (%)',
-      minBranch: '分支覆盖率门禁 (%)',
+      thresholds: '覆盖率门禁',
+      minLine: '行覆盖 %',
+      minBranch: '分支覆盖 %',
+      testRoot: '测试工程目录',
+      changeLink: '飞书更改单链接（或在对话里直接发截图）',
+      changeModule: '目标模块（点击选择）',
+      changePoints: '变更点简述（改前 → 改后，一行一个）',
+      changePrefix: '用例前缀',
+      changePrefixValue: 'CD（自动生成 CD01、CD02…）',
+      reportDir: '报告输出目录',
       reload: '重新读取',
       save: '保存',
       openFile: '打开配置文件',
@@ -38,10 +58,26 @@ window.__ModuleLoader__.load({
       loaded: '已读取当前配置',
       reloaded: '已重新读取',
       opened: '已请求系统编辑器打开配置文件',
-      needWorkspace: '请先填写工作区目录',
-      needSourceRoot: '请填写被测源码根目录',
+      needWorkspace: '请先选择项目总工程目录',
+      needSourceRoot: '请先点「自动识别」或填写源码根目录',
       routeOff: '宿主路由不可用：请在 Web 面板下运行 DSH，并确认插件已安装激活（可尝试在插件管理里重装本插件）',
       fetchFail: '请求失败：',
+    }
+
+    function section (title, hint) {
+      return h('div', { style: { margin: '14px 0 8px' } },
+        h('div', {
+          style: {
+            fontSize: 13, fontWeight: 600,
+            color: 'var(--dsw-alias-label-primary, #191919)',
+          },
+        }, title),
+        hint ? h('div', {
+          style: {
+            fontSize: 11, lineHeight: '16px', marginTop: 2,
+            color: 'var(--dsw-alias-label-tertiary, #999)',
+          },
+        }, hint) : null)
     }
 
     function row (label, control) {
@@ -63,6 +99,30 @@ window.__ModuleLoader__.load({
       color: 'var(--dsw-alias-label-primary, #191919)',
     }
 
+    var primaryBtn = {
+      padding: '6px 14px', fontSize: 13, borderRadius: 6, cursor: 'pointer',
+      border: '1px solid transparent',
+      background: 'var(--dsw-alias-brand-primary, #2b5fd9)', color: '#fff',
+    }
+    var ghostBtn = {
+      padding: '6px 14px', fontSize: 13, borderRadius: 6, cursor: 'pointer',
+      border: '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
+      background: 'var(--dsw-alias-bg-layer-2, transparent)',
+      color: 'var(--dsw-alias-label-primary, #191919)',
+    }
+    function chipStyle (on) {
+      return {
+        padding: '4px 12px', fontSize: 12, borderRadius: 14, cursor: 'pointer',
+        border: on
+          ? '1px solid var(--dsw-alias-brand-primary, #2b5fd9)'
+          : '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
+        background: on
+          ? 'var(--dsw-alias-brand-primary, #2b5fd9)'
+          : 'var(--dsw-alias-bg-layer-2, transparent)',
+        color: on ? '#fff' : 'var(--dsw-alias-label-primary, #191919)',
+      }
+    }
+
     function textInput (value, onChange, placeholder) {
       return h('input', {
         type: 'text', value: value, placeholder: placeholder || '',
@@ -72,8 +132,37 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // clickable stepper: "- value +" that satisfies "点击即配"
+    function stepper (value, onChange, min, max, step) {
+      var n = parseFloat(value)
+      if (isNaN(n)) n = min
+      var clamp = (x) => Math.max(min, Math.min(max, x))
+      var btn = {
+        width: 28, height: 28, fontSize: 15, lineHeight: '26px', cursor: 'pointer',
+        borderRadius: 6, border: '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
+        background: 'var(--dsw-alias-bg-layer-2, transparent)',
+        color: 'var(--dsw-alias-label-primary, #191919)', padding: 0,
+      }
+      return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+        h('button', {
+          type: 'button', style: btn,
+          onClick: () => onChange(String(clamp(n - step))),
+        }, '−'),
+        h('input', {
+          type: 'text', value: String(value), style: Object.assign({}, inputStyle, {
+            width: 64, textAlign: 'center', padding: '5px 4px',
+          }),
+          onChange: (e) => onChange(e.target.value),
+        }),
+        h('button', {
+          type: 'button', style: btn,
+          onClick: () => onChange(String(clamp(n + step))),
+        }, '+'))
+    }
+
     function normalize (form) {
       var cfg = {}
+      cfg.mode = form.mode
       cfg.test_root = form.test_root.trim() || 'whitebox-test'
       if (form.source_root.trim()) cfg.source_root = form.source_root.trim()
       var inc = form.include_dirs.split(',').map((s) => s.trim()).filter(Boolean)
@@ -85,11 +174,24 @@ window.__ModuleLoader__.load({
       if (!isNaN(ml)) cfg.min_line = ml
       var mb = parseFloat(form.min_branch)
       if (!isNaN(mb)) cfg.min_branch = mb
+      if (form.modules.length) cfg.modules = form.modules
+      if (form.mode === 'change') {
+        var ch = {}
+        if (form.change_link.trim()) ch.link = form.change_link.trim()
+        if (form.change_module) ch.module = form.change_module
+        var pts = form.change_points.split('\n').map((s) => s.trim()).filter(Boolean)
+        if (pts.length) ch.points = pts
+        if (form.report_dir.trim()) ch.report_dir = form.report_dir.trim()
+        ch.case_prefix = 'CD'
+        cfg.change = ch
+      }
       return cfg
     }
 
     function toForm (config) {
+      var ch = (config.change && typeof config.change === 'object') ? config.change : {}
       return {
+        mode: config.mode === 'change' ? 'change' : 'project',
         test_root: String(config.test_root || 'whitebox-test'),
         source_root: String(config.source_root || ''),
         include_dirs: Array.isArray(config.include_dirs) ? config.include_dirs.join(', ') : '',
@@ -98,13 +200,47 @@ window.__ModuleLoader__.load({
         gcov: String(config.gcov || ''),
         min_line: config.min_line !== undefined ? String(config.min_line) : '85',
         min_branch: config.min_branch !== undefined ? String(config.min_branch) : '80',
+        modules: Array.isArray(config.modules) ? config.modules.map(String) : [],
+        change_link: String(ch.link || ''),
+        change_module: String(ch.module || ''),
+        change_points: Array.isArray(ch.points) ? ch.points.join('\n') : '',
+        report_dir: String(ch.report_dir || 'test-docs'),
       }
+    }
+
+    function modeCard (key, title, desc, active, onClick) {
+      return h('div', {
+        onClick: onClick,
+        style: {
+          flex: 1, cursor: 'pointer', padding: '10px 12px', borderRadius: 10,
+          border: active
+            ? '2px solid var(--dsw-alias-brand-primary, #2b5fd9)'
+            : '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
+          background: active
+            ? 'var(--dsw-alias-bg-layer-3, #fff)'
+            : 'var(--dsw-alias-bg-layer-2, transparent)',
+        },
+      },
+      h('div', {
+        style: {
+          fontSize: 13, fontWeight: 600, marginBottom: 4,
+          color: active
+            ? 'var(--dsw-alias-brand-primary, #2b5fd9)'
+            : 'var(--dsw-alias-label-primary, #191919)',
+        },
+      }, (active ? '● ' : '○ ') + title),
+      h('div', {
+        style: {
+          fontSize: 11, lineHeight: '16px',
+          color: 'var(--dsw-alias-label-tertiary, #999)',
+        },
+      }, desc))
     }
 
     function ConfigPanel (props) {
       var st = useState({
-        workspace: '', form: toForm({}), note: TEXT.loading, busy: true,
-        routeOk: true,
+        workspace: '', form: toForm({}), detectedModules: [],
+        note: TEXT.loading, busy: true, routeOk: true,
       })
       var state = st[0]
       var set = st[1]
@@ -151,6 +287,58 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { load(TEXT.loaded) }, [])
 
+      function pickDir () {
+        patch({ busy: true, note: TEXT.picking })
+        fetch(PICK, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+          .then((r) => r.json().then((body) => ({ status: r.status, body: body })))
+          .then((res) => {
+            if (res.status >= 400) throw new Error(res.body && res.body.error || res.status)
+            if (res.body.canceled) { patch({ busy: false, note: TEXT.loaded }); return }
+            patch({ busy: false, workspace: res.body.path, note: '已选择目录，点「自动识别」继续' })
+          })
+          .catch((e) => patch({ busy: false, note: TEXT.fetchFail + String(e) }))
+      }
+
+      function detect () {
+        if (!state.workspace.trim()) { patch({ note: TEXT.needWorkspace }); return }
+        patch({ busy: true, note: TEXT.detecting })
+        fetch(DETECT, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ workspace: state.workspace.trim() }),
+        })
+          .then((r) => r.json().then((body) => ({ status: r.status, body: body })))
+          .then((res) => {
+            if (res.status >= 400) throw new Error(res.body && res.body.error || res.status)
+            var d = res.body
+            var form = {}
+            for (var k in state.form) form[k] = state.form[k]
+            form.source_root = d.source_root || form.source_root
+            form.include_dirs = (d.include_dirs || []).join(', ')
+            form.source_tag = d.source_tag || form.source_tag
+            var names = (d.modules || []).map((m) => m.name)
+            patch({
+              busy: false, form: form, detectedModules: names,
+              note: TEXT.detected + '：源码根 ' + (d.source_root || '?') +
+                '，模块 ' + names.length + ' 个（共扫 ' + d.scanned_dirs + ' 目录）',
+            })
+          })
+          .catch((e) => patch({ busy: false, note: TEXT.fetchFail + String(e) }))
+      }
+
+      function toggleModule (name) {
+        var cur = state.form.modules
+        var idx = cur.indexOf(name)
+        var next = idx >= 0
+          ? cur.filter((x) => x !== name).slice()
+          : cur.concat([name])
+        patchForm('modules', next)
+      }
+
       function save () {
         if (!state.workspace.trim()) { patch({ note: TEXT.needWorkspace }); return }
         if (!state.form.source_root.trim()) { patch({ note: TEXT.needSourceRoot }); return }
@@ -184,30 +372,82 @@ window.__ModuleLoader__.load({
       }
 
       var f = state.form
+      var isChange = f.mode === 'change'
+      var chips = state.detectedModules
       return h('div', {
-        style: {
-          maxHeight: '70vh', overflowY: 'auto', padding: 16,
-        },
+        style: { maxHeight: '72vh', overflowY: 'auto', padding: 16 },
       },
-      h('div', {
-        style: {
-          fontSize: 12, lineHeight: '18px', marginBottom: 12, wordBreak: 'break-all',
-          color: 'var(--dsw-alias-label-tertiary, #999)',
-        },
-      }, 'wb.py run / gate 将按此配置定位被测源码与工具链；配置写入 <工作区>/whitebox.config.json。'),
-      row(TEXT.workspace, textInput(state.workspace, (v) => patch({ workspace: v }), '例如 D:\\Work\\white-test')),
-      row(TEXT.testRoot, textInput(f.test_root, (v) => patchForm('test_root', v), 'whitebox-test')),
-      row(TEXT.sourceRoot, textInput(f.source_root, (v) => patchForm('source_root', v), 'path/to/MainProject/source')),
-      row(TEXT.includeDirs, textInput(f.include_dirs, (v) => patchForm('include_dirs', v), 'path/to/bsp, path/to/inc')),
-      row(TEXT.sourceTag, textInput(f.source_tag, (v) => patchForm('source_tag', v), '默认取源码根末段')),
-      row(TEXT.gcc, textInput(f.gcc, (v) => patchForm('gcc', v), 'C:/msys64/ucrt64/bin/gcc.exe')),
-      row(TEXT.gcov, textInput(f.gcov, (v) => patchForm('gcov', v), 'C:/msys64/ucrt64/bin/gcov.exe')),
+      // ---- mode selector -------------------------------------------------
       h('div', { style: { display: 'flex', gap: 10 } },
-        h('div', { style: { flex: 1 } }, row(TEXT.minLine, textInput(f.min_line, (v) => patchForm('min_line', v), '85'))),
-        h('div', { style: { flex: 1 } }, row(TEXT.minBranch, textInput(f.min_branch, (v) => patchForm('min_branch', v), '80')))),
+        modeCard('project', TEXT.modeProject, TEXT.modeProjectDesc, !isChange,
+          () => patchForm('mode', 'project')),
+        modeCard('change', TEXT.modeChange, TEXT.modeChangeDesc, isChange,
+          () => patchForm('mode', 'change'))),
+      // ---- project root + auto detect ------------------------------------
+      section('项目目录', '选好目录点「自动识别」，源码 / 头文件 / 模块自动填好'),
+      h('div', { style: { display: 'flex', gap: 8 } },
+        h('div', { style: { flex: 1 } },
+          textInput(state.workspace, (v) => patch({ workspace: v }), '例如 D:\\Work\\my-project')),
+        h('button', { type: 'button', onClick: pickDir, disabled: state.busy, style: ghostBtn }, TEXT.pick),
+        h('button', { type: 'button', onClick: detect, disabled: state.busy, style: primaryBtn }, TEXT.detect)),
+      row(TEXT.sourceRoot, textInput(f.source_root, (v) => patchForm('source_root', v), '自动识别后填入')),
+      row(TEXT.includeDirs, textInput(f.include_dirs, (v) => patchForm('include_dirs', v), '自动识别后填入')),
+      row(TEXT.sourceTag, textInput(f.source_tag, (v) => patchForm('source_tag', v), '默认取源码根末段')),
+      // ---- project mode --------------------------------------------------
+      !isChange ? h(react.Fragment, null,
+        section(TEXT.modules, chips.length ? undefined : TEXT.modulesHint),
+        chips.length ? h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          chips.map((name) => h('button', {
+            type: 'button', key: name,
+            style: chipStyle(f.modules.indexOf(name) >= 0),
+            onClick: () => toggleModule(name),
+          }, name))) : null,
+        section(TEXT.thresholds, '不达标时 wb.py gate 返回非零退出码'),
+        h('div', { style: { display: 'flex', gap: 20, marginBottom: 10 } },
+          h('div', null,
+            h('div', { style: { fontSize: 12, marginBottom: 4, color: 'var(--dsw-alias-label-secondary, #666)' } }, TEXT.minLine),
+            stepper(f.min_line, (v) => patchForm('min_line', v), 0, 100, 5)),
+          h('div', null,
+            h('div', { style: { fontSize: 12, marginBottom: 4, color: 'var(--dsw-alias-label-secondary, #666)' } }, TEXT.minBranch),
+            stepper(f.min_branch, (v) => patchForm('min_branch', v), 0, 100, 5))))
+        : null,
+      // ---- change mode ---------------------------------------------------
+      isChange ? h(react.Fragment, null,
+        section(TEXT.changePoints, '示例：除霜进入温度 -20℃ → -25℃'),
+        h('textarea', {
+          value: f.change_points, rows: 3,
+          placeholder: '一行一个变更点：改前 → 改后',
+          spellCheck: false,
+          style: Object.assign({}, inputStyle, { resize: 'vertical' }),
+          onChange: (e) => patchForm('change_points', e.target.value),
+        }),
+        section(TEXT.changeModule, chips.length ? TEXT.modulesHint.replace('先点「自动识别」生成模块列表', '自动识别后可点选') : TEXT.modulesHint),
+        chips.length ? h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 } },
+          chips.map((name) => h('button', {
+            type: 'button', key: name,
+            style: chipStyle(f.change_module === name),
+            onClick: () => patchForm('change_module', f.change_module === name ? '' : name),
+          }, name))) : null,
+        row(TEXT.changeLink, textInput(f.change_link, (v) => patchForm('change_link', v), 'https://xxx.feishu.cn/wiki/...')),
+        h('div', { style: { display: 'flex', gap: 10 } },
+          h('div', { style: { flex: 1 } }, row(TEXT.changePrefix, h('div', {
+            style: Object.assign({}, inputStyle, {
+              background: 'var(--dsw-alias-bg-layer-2, transparent)',
+              color: 'var(--dsw-alias-label-tertiary, #999)', cursor: 'default',
+            }),
+          }, TEXT.changePrefixValue))),
+          h('div', { style: { flex: 1 } }, row(TEXT.reportDir, textInput(f.report_dir, (v) => patchForm('report_dir', v), 'test-docs')))))
+        : null,
+      // ---- shared toolchain ----------------------------------------------
+      section(TEXT.toolchain, '留空自动探测（MSYS2 ucrt64）'),
+      h('div', { style: { display: 'flex', gap: 10 } },
+        h('div', { style: { flex: 1 } }, row(TEXT.gcc, textInput(f.gcc, (v) => patchForm('gcc', v), 'C:/msys64/ucrt64/bin/gcc.exe'))),
+        h('div', { style: { flex: 1 } }, row(TEXT.gcov, textInput(f.gcov, (v) => patchForm('gcov', v), 'C:/msys64/ucrt64/bin/gcov.exe')))),
+      row(TEXT.testRoot, textInput(f.test_root, (v) => patchForm('test_root', v), 'whitebox-test')),
+      // ---- footer --------------------------------------------------------
       h('div', {
         style: {
-          fontSize: 12, lineHeight: '18px', minHeight: 18, marginBottom: 10,
+          fontSize: 12, lineHeight: '18px', minHeight: 18, margin: '10px 0',
           color: state.routeOk ? 'var(--dsw-alias-label-secondary, #666)' : '#c0392b',
         },
       }, state.note),
@@ -218,18 +458,6 @@ window.__ModuleLoader__.load({
         props && props.onClose
           ? h('button', { type: 'button', onClick: props.onClose, style: ghostBtn }, TEXT.close)
           : null))
-    }
-
-    var primaryBtn = {
-      padding: '6px 14px', fontSize: 13, borderRadius: 6, cursor: 'pointer',
-      border: '1px solid transparent',
-      background: 'var(--dsw-alias-brand-primary, #2b5fd9)', color: '#fff',
-    }
-    var ghostBtn = {
-      padding: '6px 14px', fontSize: 13, borderRadius: 6, cursor: 'pointer',
-      border: '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
-      background: 'var(--dsw-alias-bg-layer-2, transparent)',
-      color: 'var(--dsw-alias-label-primary, #191919)',
     }
 
     // The sidebar-foot action cell: an icon button beside Settings that opens
@@ -271,42 +499,42 @@ window.__ModuleLoader__.load({
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           },
         }, TEXT.title) : null),
-        open
-          ? h('div', {
-            style: {
-              position: 'fixed', inset: 0, zIndex: 1000,
-              background: 'rgba(0,0,0,.35)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-            },
-            onClick: (e) => { if (e.target === e.currentTarget) setOpen(false) },
+      open
+        ? h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 1000,
+            background: 'rgba(0,0,0,.35)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
           },
-          h('div', {
-            style: {
-              width: 460, maxWidth: '90vw', borderRadius: 12,
-              background: 'var(--dsw-alias-bg-layer-2, #fff)',
-              border: '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
-              boxShadow: '0 12px 40px rgba(0,0,0,.25)',
-            },
+          onClick: (e) => { if (e.target === e.currentTarget) setOpen(false) },
+        },
+        h('div', {
+          style: {
+            width: 560, maxWidth: '92vw', borderRadius: 12,
+            background: 'var(--dsw-alias-bg-layer-2, #fff)',
+            border: '1px solid var(--dsw-alias-border-l2, #d9d9d9)',
+            boxShadow: '0 12px 40px rgba(0,0,0,.25)',
           },
-          h('div', {
-            style: {
-              padding: '14px 16px 0',
-              borderBottom: '1px solid var(--dsw-alias-border-l2, #eee)',
-            },
+        },
+        h('div', {
+          style: {
+            padding: '14px 16px 0',
+            borderBottom: '1px solid var(--dsw-alias-border-l2, #eee)',
           },
-          h('div', {
-            style: {
-              fontSize: 15, fontWeight: 600, paddingBottom: 10,
-              color: 'var(--dsw-alias-label-primary, #191919)',
-            },
-          }, TEXT.title, h('span', {
-            style: {
-              marginLeft: 8, fontSize: 11, fontWeight: 400,
-              color: 'var(--dsw-alias-label-tertiary, #999)',
-            },
-          }, TEXT.subtitle))),
-          h(ConfigPanel, { onClose: () => setOpen(false) })))
-          : null)
+        },
+        h('div', {
+          style: {
+            fontSize: 15, fontWeight: 600, paddingBottom: 10,
+            color: 'var(--dsw-alias-label-primary, #191919)',
+          },
+        }, TEXT.title, h('span', {
+          style: {
+            marginLeft: 8, fontSize: 11, fontWeight: 400,
+            color: 'var(--dsw-alias-label-tertiary, #999)',
+          },
+        }, TEXT.subtitle))),
+        h(ConfigPanel, { onClose: () => setOpen(false) })))
+        : null)
     }
 
     function apply (ctx) {
