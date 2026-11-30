@@ -221,29 +221,45 @@ function pickDirectory () {
       reject(new Error('目录选择对话框仅支持 Windows，请手动粘贴路径'))
       return
     }
+    // 绝对路径定位 Windows PowerShell（打包应用 PATH 可能不含 System32）。
+    // TopMost 隐藏属主窗体：普通 FolderBrowserDialog 被无属主弹出时常被压在
+    // DSH 主窗体后面，表现为"点击没反应"。
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows',
+      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const script = "Add-Type -AssemblyName System.Windows.Forms; " +
+      "$f = New-Object System.Windows.Forms.Form; " +
+      "$f.TopMost = $true; $f.ShowInTaskbar = $false; $f.Opacity = 0; $f.StartPosition = 'CenterScreen'; " +
       "$d = New-Object System.Windows.Forms.FolderBrowserDialog; " +
       "$d.Description = '选择项目总工程目录'; $d.ShowNewFolderButton = $true; " +
-      "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }"
-    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script],
-      { windowsHide: false, stdio: ['ignore', 'pipe', 'ignore'] })
+      "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }; " +
+      "$f.Dispose()"
+    const child = spawn(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-Command', script],
+      { windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''
+    let err = ''
     let done = false
     const timer = setTimeout(() => {
-      if (!done) { done = true; child.kill(); reject(new Error('目录选择超时')) }
+      if (!done) { done = true; child.kill(); reject(new Error('目录选择超时（120 秒未操作）')) }
     }, 120000)
     child.stdout.on('data', (d) => { out += d })
-    child.on('close', () => {
+    child.stderr.on('data', (d) => { err += d })
+    child.on('close', (code) => {
       if (done) return
       done = true
       clearTimeout(timer)
+      if (out.trim() === '' && code !== 0) {
+        // 空输出 + 非零退出 = 对话框没起来（以前被误判成"用户取消"）
+        reject(new Error('目录选择对话框启动失败 (exit ' + code + '): ' +
+          (err.trim().split('\n')[0] || '无错误输出')))
+        return
+      }
       resolve(out.trim())
     })
     child.on('error', (e) => {
       if (done) return
       done = true
       clearTimeout(timer)
-      reject(e)
+      reject(new Error('无法启动 powershell：' + e.message))
     })
   })
 }

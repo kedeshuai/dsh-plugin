@@ -297,19 +297,21 @@ window.__ModuleLoader__.load({
           .then((r) => r.json().then((body) => ({ status: r.status, body: body })))
           .then((res) => {
             if (res.status >= 400) throw new Error(res.body && res.body.error || res.status)
-            if (res.body.canceled) { patch({ busy: false, note: TEXT.loaded }); return }
-            patch({ busy: false, workspace: res.body.path, note: '已选择目录，点「自动识别」继续' })
+            if (res.body.canceled) { patch({ busy: false, note: TEXT.cancelPick }); return }
+            patch({ workspace: res.body.path, note: TEXT.pickedDetecting })
+            detect(res.body.path) // 选完目录自动识别，不用再点一次
           })
           .catch((e) => patch({ busy: false, note: TEXT.fetchFail + String(e) }))
       }
 
-      function detect () {
-        if (!state.workspace.trim()) { patch({ note: TEXT.needWorkspace }); return }
+      function detect (wsOverride) {
+        var ws = (typeof wsOverride === 'string' && wsOverride.trim()) ? wsOverride.trim() : state.workspace.trim()
+        if (!ws) { patch({ note: TEXT.needWorkspace }); return }
         patch({ busy: true, note: TEXT.detecting })
         fetch(DETECT, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ workspace: state.workspace.trim() }),
+          body: JSON.stringify({ workspace: ws }),
         })
           .then((r) => r.json().then((body) => ({ status: r.status, body: body })))
           .then((res) => {
