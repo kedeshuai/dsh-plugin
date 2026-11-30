@@ -18,6 +18,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -50,6 +51,17 @@ def run_build_run(test, modules):
     p = subprocess.run(args, cwd=str(WS), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     return p
+
+
+def classify(out, rc):
+    """把 build_run.py 的结果归类: ok / 断言失败 / 编译失败 / 环境(权限)失败 / 执行失败"""
+    if "ENV-FAIL" in out:
+        return "环境(权限)失败"
+    if "[COMPILE FAIL]" in out or "[LINK FAIL]" in out:
+        return "编译失败"
+    if SUMMARY_RE.search(out):
+        return "断言失败" if rc != 0 else "ok"
+    return "执行失败(无SUMMARY)"
 
 
 def parse_gcov(path):
@@ -159,7 +171,8 @@ def cmd_run(args):
             total_c += int(m.group(1))
         else:
             failed_suites += 1
-            print(f"[FAIL] {t}: exit={p.returncode}")
+            cat = classify(out, p.returncode)
+            print(f"[FAIL] {t}: {cat} exit={p.returncode}")
             print(out[-2000:])
     print(f"\n==== wb.py run: {len(names)} 套件, {total_c} checks, {failed_suites} 套失败 ====")
     sys.exit(1 if failed_suites else 0)
@@ -169,6 +182,7 @@ def cmd_gate(args):
     reg = load_suites()
     min_line = args.min_line if args.min_line is not None else cfg.min_line
     min_branch = args.min_branch if args.min_branch is not None else cfg.min_branch
+    run_start = time.time()  # 本次 gate 启动时刻: 早于它的 .gcov 视为上次构建残留
     rows = []
     failed = []
     tot_lh = tot_lt = tot_bh = tot_bt = 0
@@ -176,30 +190,40 @@ def cmd_gate(args):
         p = run_build_run(t, info["modules"])
         out = p.stdout + p.stderr
         m = SUMMARY_RE.search(out)
-        checks = f"{m.group(1)} ok/{m.group(2)} fail" if m else f"RUN-ERR exit={p.returncode}"
-        if not (m and p.returncode == 0 and m.group(2) == "0"):
-            failed.append(t + "(运行)")
+        ran_ok = bool(m) and p.returncode == 0 and m.group(2) == "0"
+        if ran_ok:
+            checks = f"{m.group(1)} ok/{m.group(2)} fail"
+        else:
+            cat = classify(out, p.returncode)
+            checks = f"{cat}"
+            failed.append(f"{t}({cat})")
+            print(f"\n---- {t} 运行失败({cat}), build_run 输出尾部 ----")
+            print(out[-1500:])
         gcov = BUILD / t / (info["primary"] + ".gcov")
-        if gcov.exists():
+        fresh = gcov.exists() and gcov.stat().st_mtime >= run_start
+        if fresh:
             lh, lt, bh, bt = parse_gcov(gcov)
             lp = 100.0 * lh / lt if lt else 0.0
             bp = 100.0 * bh / bt if bt else 0.0
             ok = lp >= min_line and bp >= min_branch
             rows.append((t, info["primary"], checks, f"{lh}/{lt} {lp:.1f}%", f"{bh}/{bt} {bp:.1f}%",
-                         "PASS" if ok else "GATE-FAIL"))
+                         "PASS" if (ok and ran_ok) else "GATE-FAIL"))
             if not ok:
                 failed.append(t + "(覆盖率)")
             tot_lh += lh; tot_lt += lt; tot_bh += bh; tot_bt += bt
         else:
-            rows.append((t, info["primary"], checks, "no gcov", "-", "GATE-FAIL"))
-            failed.append(t + "(无gcov)")
-    print(f"{'套件':<22}{'主测源文件':<20}{'断言':<14}{'行覆盖':<16}{'分支覆盖':<16}门禁")
+            # 运行失败时旧 .gcov 可能仍在: 一律拒报, 防止把上次构建的覆盖率当本次结果
+            stale_note = "旧gcov残留(拒报)" if gcov.exists() else "no gcov"
+            rows.append((t, info["primary"], checks, stale_note, "-", "GATE-FAIL"))
+            if ran_ok:
+                failed.append(t + "(无新gcov)")
+    print(f"{'套件':<22}{'主测源文件':<20}{'断言':<18}{'行覆盖':<18}{'分支覆盖':<16}门禁")
     for r in rows:
-        print(f"{r[0]:<22}{r[1]:<20}{r[2]:<14}{r[3]:<16}{r[4]:<16}{r[5]}")
+        print(f"{r[0]:<22}{r[1]:<20}{r[2]:<18}{r[3]:<18}{r[4]:<16}{r[5]}")
     lp = 100.0 * tot_lh / tot_lt if tot_lt else 0.0
     bp = 100.0 * tot_bh / tot_bt if tot_bt else 0.0
-    print(f"\n总计: 行 {tot_lh}/{tot_lt} ({lp:.1f}%), 分支 {tot_bh}/{tot_bt} ({bp:.1f}%), "
-          f"门禁线 行{min_line}%/分支{min_branch}%")
+    print(f"\n总计(仅本次新生成的 gcov): 行 {tot_lh}/{tot_lt} ({lp:.1f}%), "
+          f"分支 {tot_bh}/{tot_bt} ({bp:.1f}%), 门禁线 行{min_line}%/分支{min_branch}%")
     if failed:
         print("[GATE-FAIL] " + ", ".join(failed))
         sys.exit(1)

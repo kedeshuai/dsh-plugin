@@ -21,10 +21,22 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wbconfig import load_config   # noqa: E402
+
+# 退出码约定: 0=通过, 1=断言失败, 2=编译/链接失败, 4=环境(权限/沙箱)失败
+EXIT_OK, EXIT_ASSERT, EXIT_COMPILE, EXIT_ENV = 0, 1, 2, 4
+
+
+def fail_env(msg):
+    print(f"[ENV-FAIL] {msg}")
+    print("[ENV-FAIL] 疑似沙箱/权限限制: 构建目录不可写。可选处理: "
+          "① 在完全权限会话运行; ② 把工作区根上的授权条目向已有子目录传播一次; "
+          "③ 手动删除 <test_root>/build 下对应目录后重试。")
+    return EXIT_ENV
 
 
 def make_env(cfg):
@@ -50,8 +62,20 @@ def main():
 
     build = WT / "build" / args.test
     if build.exists():
-        shutil.rmtree(build)
-    build.mkdir(parents=True)
+        try:
+            shutil.rmtree(build)
+        except OSError as e:
+            # 删不掉旧产物(常见: 沙箱授权未继承到旧子目录)→ 先隔离改名, 再兜底报环境错误
+            stale = Path(str(build) + f"__stale_{int(time.time())}")
+            try:
+                os.rename(build, stale)
+                print(f"[warn] 旧构建目录无法删除({e}), 已隔离改名为 {stale.name}")
+            except OSError:
+                return fail_env(f"无法清理旧构建目录 {build}: {e}")
+    try:
+        build.mkdir(parents=True)
+    except OSError as e:
+        return fail_env(f"无法创建构建目录 {build}: {e}")
 
     test_src = WT / "tests" / f"{args.test}.c"
     if not test_src.exists():
@@ -95,7 +119,7 @@ def main():
             print(f"[COMPILE FAIL] {s.name}")
             print(r.stdout)
             print(r.stderr)
-            return 1
+            return EXIT_COMPILE
         if r.stderr.strip():
             print(f"[warn {s.name}] {r.stderr.strip()}")
         objs.append(obj)
@@ -108,7 +132,7 @@ def main():
         print("[LINK FAIL]")
         print(r.stdout)
         print(r.stderr)
-        return 1
+        return EXIT_COMPILE
 
     print(f"[BUILD OK] {exe}")
     if args.no_run:
@@ -124,7 +148,7 @@ def main():
         subprocess.run([cfg.gcov, "-b", "-c", gcno.name], cwd=str(build), env=env,
                        capture_output=True, text=True)
     print(f"[GCOV] 覆盖率文件已生成于 {build}")
-    return 0 if r.returncode == 0 else 1
+    return EXIT_OK if r.returncode == 0 else EXIT_ASSERT
 
 
 if __name__ == "__main__":
